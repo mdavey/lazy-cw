@@ -20,7 +20,7 @@ from .deepcw import Decoder
 from .dsp import Selector, WaterfallAnalyzer
 from .tci_client import TciClient, TciConfig
 
-TEXT_GAP_SECONDS = 10.0
+TEXT_GAP_SECONDS = 5.0
 RX_QUEUE_SECONDS = 4.0
 
 

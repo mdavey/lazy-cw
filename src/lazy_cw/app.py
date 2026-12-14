@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import tkinter as tk
 from collections import deque
 from dataclasses import dataclass
@@ -41,6 +42,14 @@ def _make_palette(size: int = 64) -> list[str]:
 
 PALETTE = _make_palette()
 ROW_HEIGHT = 2
+
+# Prefix is the "[timestamp  freq Hz] " heading; callsigns are a rough
+# space-delimited guess, since real ones need callsign-prefix context.
+_HIGHLIGHT = re.compile(
+    r"(?P<prefix>^\[[^\]]*\] )|(?P<cq>CQ)|"
+    r"(?P<call>(?<!\S)[A-Za-z]+\d+[A-Za-z]+(?!\S))",
+    re.MULTILINE,
+)
 
 
 @dataclass
@@ -164,6 +173,11 @@ class App:
         self.text = ctk.CTkTextbox(text_frame, wrap="word", font=("TkFixedFont", 13))
         self.text.grid(row=1, column=0, sticky="nsew", padx=6, pady=6)
         self.text.configure(state="disabled")
+        self.text.tag_config("prefix", foreground="#8a8f98")
+        # Tk tags can't switch with ctk's appearance mode, so these are tuned
+        # for the dark textbox (both fade against a light-mode background).
+        self.text.tag_config("cq", foreground="#c87800")
+        self.text.tag_config("call", foreground="#7fd1ff")
 
         send_frame = ctk.CTkFrame(self.root)
         send_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=4)
@@ -282,6 +296,8 @@ class App:
 
     def _clear_text(self) -> None:
         self._append("", clear=True)
+        # Same flag the DSP loop uses on retune: next text gets a fresh heading.
+        self.state.force_heading = True
 
     # -- display -----------------------------------------------------------
 
@@ -290,7 +306,20 @@ class App:
         if clear:
             self.text.delete("1.0", "end")
         if text:
+            line = self.text.index("end-1c").split(".")[0]
             self.text.insert("end", text)
+            # The decoder appends a few chars at a time, so match the whole
+            # line, not this chunk, or "C" and "Q" arrive as separate words.
+            visible = self.text.get(f"{line}.0", "end-1c")
+            self.text.tag_remove("prefix", f"{line}.0", "end")
+            self.text.tag_remove("cq", f"{line}.0", "end")
+            self.text.tag_remove("call", f"{line}.0", "end")
+            for match in _HIGHLIGHT.finditer(visible):
+                self.text.tag_add(
+                    match.lastgroup,
+                    f"{line}.0+{match.start()}c",
+                    f"{line}.0+{match.end()}c",
+                )
             self.text.see("end")
         self.text.configure(state="disabled")
 
@@ -336,14 +365,10 @@ class App:
             return left + frequency / WATERFALL_FMAX * plot_w
 
         low, high = self.selected - self.model_width, self.selected + self.model_width
-        for frequency, color, line_width in (
-            (low, "#ffd23f", 1),
-            (high, "#ffd23f", 1),
-            (self.selected, "#fff3b0", 1),
-        ):
+        for frequency in (low, high):
             x = x_of(frequency)
             self.wf.create_line(
-                x, top, x, top + plot_h, fill=color, width=line_width,
+                x, top, x, top + plot_h, fill="#ffd23f", width=1,
                 tags=("marker",),
             )
         self.wf.tag_raise("marker")

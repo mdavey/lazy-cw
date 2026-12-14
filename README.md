@@ -77,7 +77,7 @@ On connect the app sends the TCI audio configuration (48 kHz, float32, mono,
   offset and the model's analysis band. Scroll over the waterfall to nudge the
   offset by 1 Hz.
 - **Decoded** — Clear wipes the text. A new heading (timestamp + RF frequency)
-  starts when text resumes after 10 seconds, or after you retune.
+  starts when text resumes after 5 seconds, or after you retune or press Clear.
 - **Send** — type a message, pick WPM, press Send. Stop unkeys immediately.
   Supported characters are A–Z, 0–9, `, . / ?` and spaces.
 - **Monitor** — plays the filtered audio that the decoder hears. Default off.
