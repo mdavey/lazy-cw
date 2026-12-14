@@ -1,0 +1,427 @@
+"""customtkinter UI for Lazy CW."""
+
+from __future__ import annotations
+
+import queue
+import tkinter as tk
+from collections import deque
+from dataclasses import dataclass
+
+import customtkinter as ctk
+
+from . import tci
+from .audio import Monitor
+from .cw import CwSender
+from .dsp import MODEL_PROFILES, WATERFALL_BINS, WATERFALL_FMAX
+from .tci_client import TciClient
+
+_PALETTE_STOPS = [
+    (0.00, (3, 3, 10)),
+    (0.20, (25, 8, 60)),
+    (0.40, (85, 15, 109)),
+    (0.60, (187, 55, 84)),
+    (0.75, (249, 142, 9)),
+    (0.88, (252, 220, 60)),
+    (1.00, (255, 255, 230)),
+]
+
+
+def _make_palette(size: int = 64) -> list[str]:
+    palette = []
+    for i in range(size):
+        t = i / (size - 1)
+        for (t0, c0), (t1, c1) in zip(_PALETTE_STOPS, _PALETTE_STOPS[1:]):
+            if t <= t1:
+                fraction = (t - t0) / (t1 - t0)
+                rgb = tuple(round(a + (b - a) * fraction) for a, b in zip(c0, c1))
+                palette.append("#%02x%02x%02x" % rgb)
+                break
+    return palette
+
+
+PALETTE = _make_palette()
+ROW_HEIGHT = 2
+
+
+@dataclass
+class RadioState:
+    """Written by the TCI and DSP threads, read by the UI."""
+
+    vfo: int = 0
+    modulation: str = ""
+    filter_band: tuple[int, int] | None = None
+    force_heading: bool = True
+
+
+class App:
+    def __init__(
+        self,
+        root: ctk.CTk,
+        client: TciClient,
+        sender: CwSender,
+        monitor: Monitor,
+        state: RadioState,
+        ui_queue: queue.Queue,
+        control_queue: queue.Queue,
+        model: str = "narrow",
+        wpm: float = 20.0,
+    ) -> None:
+        self.root = root
+        self.client = client
+        self.sender = sender
+        self.monitor = monitor
+        self.state = state
+        self.ui_queue = ui_queue
+        self.control_queue = control_queue
+
+        self.model_width = MODEL_PROFILES[model][1]
+        self.filter_width = MODEL_PROFILES[model][2]
+
+        self.selected = 700.0
+        self._closing = False
+        self._polling = True
+        self._sending = False
+        self._wf_geom: tuple[float, float, float, float] | None = None
+        self._wf_rows: deque[str] = deque()
+        self._wf_tag = 0
+
+        self._build(wpm)
+        root.protocol("WM_DELETE_WINDOW", self._close)
+        self._refresh_signal()
+        self._poll()
+
+    # -- construction ------------------------------------------------------
+
+    def _build(self, wpm: float) -> None:
+        # ctk.DrawEngine.preferred_drawing_method = "circle_shapes"
+        self.root.title("Lazy CW")
+        self.root.geometry("1100x840")
+        self.root.minsize(760, 620)
+        self.root.grid_columnconfigure(0, weight=1)
+        self.root.grid_rowconfigure(1, weight=0)
+        self.root.grid_rowconfigure(2, weight=1)
+
+        header = ctk.CTkFrame(self.root)
+        header.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        header.grid_columnconfigure(5, weight=1)
+
+        ctk.CTkLabel(header, text="VFO", font=("TkDefaultFont", 13, "bold")).grid(
+            row=0, column=0, padx=(10, 4), pady=8
+        )
+        self.vfo_var = tk.StringVar(value="")
+        self.vfo_entry = ctk.CTkEntry(
+            header, textvariable=self.vfo_var, width=120, placeholder_text="Hz"
+        )
+        self.vfo_entry.grid(row=0, column=1, padx=4, pady=8)
+        self.vfo_entry.bind("<Return>", lambda _event: self._tune())
+        ctk.CTkButton(header, text="Tune", width=60, command=self._tune).grid(
+            row=0, column=2, padx=(4, 14), pady=8
+        )
+        self.signal_var = tk.StringVar(value="Signal —")
+        ctk.CTkLabel(header, textvariable=self.signal_var).grid(
+            row=0, column=3, padx=8, pady=8
+        )
+        self.radio_var = tk.StringVar(value="")
+        ctk.CTkLabel(
+            header, textvariable=self.radio_var, text_color="#9aa0a8"
+        ).grid(row=0, column=4, padx=8, pady=8)
+        self.info_var = tk.StringVar(value="ready")
+        ctk.CTkLabel(
+            header, textvariable=self.info_var, text_color="#9aa0a8"
+        ).grid(row=0, column=6, padx=(8, 10), pady=8, sticky="e")
+
+        wf_frame = ctk.CTkFrame(self.root)
+        wf_frame.grid(row=1, column=0, sticky="ew", padx=8, pady=4)
+        wf_frame.grid_columnconfigure(0, weight=1)
+        self.wf = tk.Canvas(
+            wf_frame, height=240, background="#08080c",
+            highlightthickness=0, bd=0,
+        )
+        self.wf.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
+        self.wf.bind("<Configure>", self._layout_waterfall)
+        self.wf.bind("<Button-1>", self._click_waterfall)
+        self.wf.bind("<Button-4>", lambda _event: self._wheel(1.0))
+        self.wf.bind("<Button-5>", lambda _event: self._wheel(-1.0))
+        self.wf.bind("<MouseWheel>", self._mouse_wheel)
+
+        text_frame = ctk.CTkFrame(self.root)
+        text_frame.grid(row=2, column=0, sticky="nsew", padx=8, pady=4)
+        text_frame.grid_columnconfigure(0, weight=1)
+        text_frame.grid_rowconfigure(1, weight=1)
+        text_header = ctk.CTkFrame(text_frame, fg_color="transparent")
+        text_header.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 0))
+        ctk.CTkLabel(text_header, text="Decoded", font=("TkDefaultFont", 13, "bold")).pack(
+            side="left"
+        )
+        ctk.CTkButton(
+            text_header, text="Clear", width=70, command=self._clear_text
+        ).pack(side="right")
+        self.monitor_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            text_header, text="Monitor Rx", variable=self.monitor_var,
+            command=self._toggle_monitor,
+        ).pack(side="right", padx=(0, 8))
+        self.text = ctk.CTkTextbox(text_frame, wrap="word", font=("TkFixedFont", 13))
+        self.text.grid(row=1, column=0, sticky="nsew", padx=6, pady=6)
+        self.text.configure(state="disabled")
+
+        send_frame = ctk.CTkFrame(self.root)
+        send_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=4)
+        send_frame.grid_columnconfigure(0, weight=1)
+        send_frame.grid_columnconfigure(1, minsize=190)
+        self.send_text = ctk.CTkTextbox(send_frame, height=68, wrap="word")
+        self.send_text.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
+
+        controls = ctk.CTkFrame(send_frame, fg_color="transparent")
+        controls.grid(row=0, column=1, sticky="ns", padx=(0, 10), pady=6)
+        controls.grid_columnconfigure(0, weight=1)
+        controls.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(controls, text="WPM").grid(
+            row=0, column=0, sticky="e", padx=(0, 4)
+        )
+        self.wpm_var = tk.StringVar(value=f"{wpm:g}")
+        ctk.CTkOptionMenu(
+            controls,
+            values=["10", "15", "20", "25", "30", "35", "40"],
+            variable=self.wpm_var,
+            width=70,
+        ).grid(row=0, column=1, sticky="w")
+        buttons = ctk.CTkFrame(controls, fg_color="transparent")
+        buttons.grid(row=1, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        self.send_button = ctk.CTkButton(buttons, text="Send", width=70, command=self._send)
+        self.send_button.pack(side="left", padx=(0, 4))
+        self.stop_button = ctk.CTkButton(
+            buttons, text="Stop", width=70, command=self._stop_send
+        )
+        self.stop_button.pack(side="left")
+
+    # -- UI events ---------------------------------------------------------
+
+    def _tune(self) -> None:
+        text = self.vfo_var.get().replace(",", "").strip()
+        try:
+            frequency = int(float(text) * 1000) if "." in text else int(text)
+            if frequency <= 0:
+                raise ValueError
+        except ValueError:
+            self.info_var.set(f"bad frequency: {text!r}")
+            return
+        self.client.send(tci.build_vfo(0, 0, frequency))
+        self.info_var.set(f"tuning to {frequency:,} Hz")
+
+    def _click_waterfall(self, event) -> None:
+        if not self._wf_geom:
+            return
+        left, _top, plot_w, _plot_h = self._wf_geom
+        fraction = min(1.0, max(0.0, (event.x - left) / plot_w))
+        self._select(fraction * WATERFALL_FMAX)
+
+    def _mouse_wheel(self, event) -> str:
+        self._wheel(1.0 if event.delta > 0 else -1.0)
+        return "break"
+
+    def _wheel(self, step: float) -> str:
+        self._select(self.selected + step)
+        return "break"
+
+    def _select(self, frequency: float) -> None:
+        self.selected = float(
+            min(
+                max(frequency, self.filter_width),
+                WATERFALL_FMAX - self.filter_width,
+            )
+        )
+        self.control_queue.put(("select", self.selected))
+        self._draw_markers()
+        self._refresh_signal()
+        self.info_var.set(f"decoding at audio offset {self.selected:.0f} Hz")
+
+    def _send(self) -> None:
+        if self.sender.sending:
+            self.info_var.set("already sending; press Stop first")
+            return
+        text = self.send_text.get("1.0", "end").strip()
+        if not text:
+            return
+        try:
+            wpm = float(self.wpm_var.get())
+        except ValueError:
+            wpm = 20.0
+        frames = self.sender.start(text, wpm, self.selected, self.client.config.sample_rate)
+        if frames == 0:
+            self.info_var.set("nothing sendable in that text")
+            return
+        if not self.client.start_tx(self.sender.next):
+            self.sender.stop()
+            self.info_var.set("not connected; cannot key the radio")
+            return
+        self._sending = True
+        self.send_button.configure(state="disabled")
+        self.info_var.set(
+            f"sending {len(text)} chars at {wpm:g} WPM on {self.selected:.0f} Hz"
+        )
+
+    def _stop_send(self) -> None:
+        self.sender.stop()
+        self.client.stop_tx()
+        self._sending = False
+        self.send_button.configure(state="normal")
+        self.info_var.set("send stopped")
+
+    def _toggle_monitor(self) -> None:
+        if self.monitor_var.get():
+            try:
+                self.monitor.open()
+                self.info_var.set("monitor on")
+            except Exception as exc:
+                self.monitor_var.set(False)
+                self.info_var.set(f"monitor: {exc}")
+        else:
+            self.monitor.close()
+            self.info_var.set("monitor off")
+
+    def _clear_text(self) -> None:
+        self._append("", clear=True)
+
+    # -- display -----------------------------------------------------------
+
+    def _append(self, text: str, clear: bool = False) -> None:
+        self.text.configure(state="normal")
+        if clear:
+            self.text.delete("1.0", "end")
+        if text:
+            self.text.insert("end", text)
+            self.text.see("end")
+        self.text.configure(state="disabled")
+
+    def _refresh_signal(self) -> None:
+        frequency = (self.state.vfo + self.selected) if self.state.vfo else self.selected
+        self.signal_var.set(
+            f"Signal {frequency:,.0f} Hz   (audio {self.selected:.0f} Hz)"
+        )
+
+    def _refresh_radio(self) -> None:
+        mode = self.state.modulation or "?"
+        band = self.state.filter_band
+        suffix = f" · filter {band[0]}–{band[1]} Hz" if band else ""
+        self.radio_var.set(f"{mode}{suffix}")
+
+    def _layout_waterfall(self, _event=None) -> None:
+        width = self.wf.winfo_width()
+        height = self.wf.winfo_height()
+        if width < 100 or height < 80:
+            return
+        left, right, top, bottom = 44, 8, 16, 18
+        plot_w = width - left - right
+        plot_h = height - top - bottom
+        self._wf_geom = (left, top, plot_w, plot_h)
+        self.wf.delete("all")
+        self._wf_rows.clear()
+
+        for frequency in range(0, int(WATERFALL_FMAX) + 1, 800):
+            x = left + frequency / WATERFALL_FMAX * plot_w
+            self.wf.create_text(
+                x, top + plot_h + 3, text=str(frequency), anchor="n",
+                fill="#8a8f98", font=("TkDefaultFont", 8),
+            )
+        self._draw_markers()
+
+    def _draw_markers(self) -> None:
+        if not self._wf_geom:
+            return
+        left, top, plot_w, plot_h = self._wf_geom
+        self.wf.delete("marker")
+
+        def x_of(frequency: float) -> float:
+            return left + frequency / WATERFALL_FMAX * plot_w
+
+        low, high = self.selected - self.model_width, self.selected + self.model_width
+        for frequency, color, line_width in (
+            (low, "#ffd23f", 1),
+            (high, "#ffd23f", 1),
+            (self.selected, "#fff3b0", 1),
+        ):
+            x = x_of(frequency)
+            self.wf.create_line(
+                x, top, x, top + plot_h, fill=color, width=line_width,
+                tags=("marker",),
+            )
+        self.wf.tag_raise("marker")
+
+    def _add_row(self, levels: list[float]) -> None:
+        if not self._wf_geom:
+            return
+        left, top, plot_w, plot_h = self._wf_geom
+        column_width = plot_w / WATERFALL_BINS
+        max_rows = max(1, int(plot_h // ROW_HEIGHT))
+        self._wf_tag += 1
+        tag = f"row{self._wf_tag}"
+        y1 = top - ROW_HEIGHT
+        y2 = y1 + ROW_HEIGHT
+        last = len(PALETTE) - 1
+        for index, level in enumerate(levels):
+            color = PALETTE[min(last, max(0, int(level * last)))]
+            x1 = left + index * column_width
+            self.wf.create_rectangle(
+                x1, y1, x1 + column_width + 0.5, y2,
+                fill=color, width=0, tags=("wf", tag),
+            )
+        self.wf.move("wf", 0, ROW_HEIGHT)
+        self.wf.tag_raise("marker")
+        self._wf_rows.append(tag)
+        while len(self._wf_rows) > max_rows:
+            self.wf.delete(self._wf_rows.popleft())
+
+    # -- event pump --------------------------------------------------------
+
+    def _poll(self) -> None:
+        for _ in range(400):
+            try:
+                event = self.ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = event[0]
+            if kind == "waterfall":
+                self._add_row(event[1])
+            elif kind == "text":
+                self._append(event[1])
+            elif kind == "status":
+                self.info_var.set(event[1])
+                if "disconnected" in event[1] and self._sending:
+                    self.sender.stop()
+                    self._sending = False
+                    self.send_button.configure(state="normal")
+                    self.info_var.set("send aborted: TCI disconnected")
+            elif kind == "vfo":
+                self.state.vfo = event[1]
+                self.vfo_var.set(str(event[1]))
+                self._refresh_signal()
+            elif kind == "radio":
+                self._refresh_radio()
+
+        if self._sending and not self.sender.sending:
+            self._sending = False
+            self.send_button.configure(state="normal")
+            self.info_var.set("message sent")
+
+        if self._polling:
+            self.root.after(50, self._poll)
+
+    def _close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._polling = False
+        self.info_var.set("shutting down…")
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+        self.sender.stop()
+        self.client.stop_tx()
+        self.client.stop()
+        self.monitor.close()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass

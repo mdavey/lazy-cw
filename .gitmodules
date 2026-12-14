@@ -1,0 +1,4 @@
+[submodule "deepcw-engine"]
+	path = deepcw-engine
+	url = https://github.com/mdavey/deepcw-engine.git
+	branch = c-port

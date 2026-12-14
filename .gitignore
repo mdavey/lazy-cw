@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ty/
+
+# Virtual environments
+.venv
+
+# Local working material (protocol manual, recordings, borrowed reference code)
+references/

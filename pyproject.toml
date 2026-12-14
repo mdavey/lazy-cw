@@ -1,0 +1,36 @@
+[project]
+name = "lazy-cw"
+version = "0.1.0"
+description = "Decode and send CW through an ExpertSDR3 TCI connection"
+readme = "README.md"
+authors = [
+    { name = "matthewd", email = "matthewd@project-2501.net" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "customtkinter>=6.0.0",
+    "numpy>=2.5.5",
+    "sounddevice>=0.5.6",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+lazy-cw = "lazy_cw.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ty.src]
+exclude = ["deepcw-engine", "references"]
+
+[tool.uv]
+# uv's downloadable Pythons ship Tk 9.0 without Xft (only the "fixed" font).
+# Use the system interpreter, whose Tk 8.6 has TrueType fonts.
+python-preference = "system"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ty>=1.2.0",
+]
