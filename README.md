@@ -148,3 +148,7 @@ uv run lazy-cw --wav path/to/recording.wav --wav-offset 1600
 - One receiver (receiver 0, VFO A) and one decoder model per run.
 - The waterfall is the demodulated audio (0–3200 Hz), not an RF panadapter.
 - No settings file, recording, or spectrum zoom.
+
+## AI Disclaimer
+
+This project was created with the assistance of LLMs.
