@@ -10,7 +10,7 @@ import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENGINE_DIR = PROJECT_ROOT / "deepcw-engine"
-LIB_PATH = ENGINE_DIR / "example" / "build" / "libdeepcw.so"
+LIB_PATH = ENGINE_DIR / "build" / "libdeepcw.so"
 
 MODELS = {
     "narrow": (ENGINE_DIR / "model_narrow.onnx", ENGINE_DIR / "model_narrow.onnx.json"),
@@ -31,7 +31,7 @@ class Decoder:
         self.model_path, self.metadata_path = MODELS[model]
         if not lib_path.is_file():
             raise RuntimeError(
-                f"{lib_path} is missing; build it with: make -C deepcw-engine/example"
+                f"{lib_path} is missing; build it with: make -C deepcw-engine"
             )
         if not self.model_path.is_file():
             raise RuntimeError(f"model not found: {self.model_path}")

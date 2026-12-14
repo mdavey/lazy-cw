@@ -23,7 +23,7 @@ frequency because the TX sidetone uses the same audio offset.
 
 ```bash
 uv sync
-make -C deepcw-engine/example        # builds libdeepcw.so for ctypes
+make -C deepcw-engine                 # builds libdeepcw.so, libdeepcw.a, CLI
 ```
 
 `deepcw-engine` is a git submodule (the `c-port` branch of the forked DeepCW
@@ -139,7 +139,7 @@ uv run lazy-cw --wav path/to/recording.wav --wav-offset 1600
   rather than beside it.
 - **Monitor errors**: no output device, or PortAudio cannot open 48 kHz. The
   decode path keeps working with the monitor off.
-- **Library missing**: run `make -C deepcw-engine/example`.
+- **Library missing**: run `make -C deepcw-engine`.
 - **No TCI connection**: the status line shows the error and retries every
   3 seconds.
 
