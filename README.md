@@ -6,7 +6,7 @@ A desktop CW station for an ExpertSDR3/SunSDR radio, built on TCI:
 - click a signal to bandpass and shift it to the DeepCW model's tone, then decode
 - decoded text with timestamps and the signal's RF frequency
 - type a reply; it is keyed as audio on the same offset, so the radio never retunes
-- optional speaker monitor of exactly the audio sent to the decoder
+- optional speaker monitor of the audio sent to the decoder, plus a 700 Hz local sidetone while sending
 
 The radio stays in a 3 kHz SSB mode (`DIGU`), which makes several CW signals
 visible at once. Selecting one is a click, and the reply lands on that same RF
@@ -80,7 +80,14 @@ On connect the app sends the TCI audio configuration (48 kHz, float32, mono,
   starts when text resumes after 5 seconds, or after you retune or press Clear.
 - **Send** — type a message, pick WPM, press Send. Stop unkeys immediately.
   Supported characters are A–Z, 0–9, `, . / ?` and spaces.
-- **Monitor** — plays the filtered audio that the decoder hears. Default off.
+- **Direct** — tick Direct to swap the send textbox for a live input panel.
+  Click the panel and type; each character is keyed immediately and queued
+  characters wait their turn. Backspace removes the newest queued character,
+  Escape stops transmission and drops the queue. A short hang keeps TX keyed
+  between slow keystrokes, and sent characters are logged above with the usual
+  timestamp heading.
+- **Monitor** — plays the filtered audio that the decoder hears, and mixes in a
+  700 Hz sidetone while sending. Default off.
 
 PTT is only ever keyed by pressing Send; the transmitter is unkeyed on Stop,
 window close and TCI disconnect.

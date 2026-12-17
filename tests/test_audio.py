@@ -5,7 +5,7 @@ import wave
 import numpy as np
 import pytest
 
-from lazy_cw.audio import FloatRing, read_wav_mono
+from lazy_cw.audio import FloatRing, Monitor, read_wav_mono
 
 
 def test_ring_round_trip() -> None:
@@ -35,6 +35,29 @@ def test_ring_clear() -> None:
     ring.write(np.ones(3, np.float32))
     ring.clear()
     assert np.array_equal(ring.read(3), np.zeros(3, np.float32))
+
+
+def test_monitor_mixes_rx_and_local_sidetone() -> None:
+    monitor = Monitor(rate=1000, capacity_seconds=0.01)
+    monitor._fade_left = 0
+    monitor.ring.write(np.full(4, 0.5, np.float32))
+    monitor.write_tx(np.full(4, 0.25, np.float32))
+    out = np.zeros((4, 1), np.float32)
+    monitor._callback(out, 4, None, None)
+    assert np.allclose(out[:, 0], 0.75)
+
+
+def test_monitor_fades_in_first_audio() -> None:
+    monitor = Monitor(rate=1000, capacity_seconds=0.01)
+    monitor._fade_left = monitor._fade_total
+    out = np.zeros((4, 1), np.float32)
+    monitor._callback(out, 4, None, None)
+    assert np.allclose(out, 0)
+    assert monitor._fade_left == monitor._fade_total
+
+    monitor.write_tx(np.full(4, 0.5, np.float32))
+    monitor._callback(out, 4, None, None)
+    assert 0 < out[0, 0] < out[-1, 0] <= 0.5
 
 
 def _write_wav(path, samples: np.ndarray, rate: int, width: int = 2) -> None:

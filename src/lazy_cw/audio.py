@@ -93,14 +93,25 @@ def read_wav_mono(path, target_rate: int = 48000) -> np.ndarray:
 class Monitor:
     """Optional speaker output for the selected (filtered) audio."""
 
+    FADE_SECONDS = 0.01
+
     def __init__(self, rate: int = 48000, capacity_seconds: float = 0.3) -> None:
         self.rate = rate
         self.ring = FloatRing(int(rate * capacity_seconds))
+        self._tx_ring = FloatRing(int(rate * capacity_seconds))
+        self._fade_total = max(1, int(rate * self.FADE_SECONDS))
+        self._fade_left = 0
         self._stream = None
 
     @property
     def running(self) -> bool:
         return self._stream is not None
+
+    def write_tx(self, samples: np.ndarray) -> None:
+        self._tx_ring.write(samples)
+
+    def clear_tx(self) -> None:
+        self._tx_ring.clear()
 
     def open(self) -> None:
         if self._stream is not None:
@@ -114,15 +125,25 @@ class Monitor:
             blocksize=512,
             callback=self._callback,
         )
+        self._fade_left = self._fade_total
         stream.start()
         self._stream = stream
 
     def _callback(self, outdata, frames, _time, _status) -> None:
-        outdata[:, 0] = self.ring.read(frames)
+        mixed = self.ring.read(frames) + self._tx_ring.read(frames)
+        if self._fade_left > 0 and np.any(mixed):
+            count = min(frames, self._fade_left)
+            start = self._fade_total - self._fade_left
+            ramp = (start + np.arange(1, count + 1, dtype=np.float32))
+            mixed[:count] *= ramp / self._fade_total
+            self._fade_left -= count
+        outdata[:, 0] = np.clip(mixed, -1.0, 1.0)
 
     def close(self) -> None:
         stream, self._stream = self._stream, None
+        self._fade_left = 0
         if stream is not None:
             stream.stop()
             stream.close()
         self.ring.clear()
+        self._tx_ring.clear()

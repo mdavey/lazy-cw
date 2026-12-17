@@ -45,6 +45,76 @@ def test_sender_drains_then_reports_done() -> None:
     assert total == pytest.approx(-(-frames // 512) * 512)
 
 
+def test_direct_queue_order_events_and_sidetone() -> None:
+    rate = 48000
+    sender = CwSender()
+    events: list[tuple[str, int]] = []
+    sender.on_event = lambda kind, ident: events.append((kind, ident))
+    assert sender.enqueue(1, "T", 20, 1500, rate)
+    assert not sender.enqueue(2, "E", 20, 1500, rate)
+    rf: list[np.ndarray] = []
+    side: list[np.ndarray] = []
+    while (chunk := sender.next(512)) is not None:
+        rf.append(chunk)
+        local = sender.next_side(512)
+        assert local is not None
+        side.append(local)
+    assert not sender.sending
+    assert events == [
+        ("sending", 1), ("sent", 1),
+        ("sending", 2), ("sent", 2),
+        ("idle", 0),
+    ]
+    rf_audio = np.concatenate(rf)
+    side_audio = np.concatenate(side)
+    assert side_audio.size == rf_audio.size
+    # T + E + letter gaps = 0.6 s at 20 WPM, then 0.5 s hang before unkey.
+    assert rf_audio.size >= int(1.1 * rate)
+
+    def peak(audio: np.ndarray) -> float:
+        spectrum = np.abs(np.fft.rfft(audio * np.hanning(audio.size)))
+        return float(np.fft.rfftfreq(audio.size, 1 / rate)[np.argmax(spectrum)])
+
+    assert peak(rf_audio) == pytest.approx(1500.0, abs=10.0)
+    assert peak(side_audio) == pytest.approx(700.0, abs=10.0)
+
+
+def test_direct_cancel_only_removes_queued_characters() -> None:
+    sender = CwSender()
+    sender.enqueue(1, "A", 20, 700, 48000)
+    sender.enqueue(2, "B", 20, 700, 48000)
+    assert sender.next(512) is not None
+    assert sender.next_side(512) is not None
+    assert sender.current_direct_id == 1
+    assert sender.cancel_last_queued() == 2
+    assert sender.cancel_last_queued() is None
+    sender.stop()
+    assert not sender.sending
+
+
+def test_local_sidetone_is_700_hz() -> None:
+    sender = CwSender()
+    rate = 48000
+    sender.start("E", 20, 1500, rate)
+    rf: list[np.ndarray] = []
+    side: list[np.ndarray] = []
+    while (chunk := sender.next(512)) is not None:
+        rf.append(chunk)
+        local = sender.next_side(512)
+        assert local is not None
+        side.append(local)
+    rf_audio = np.concatenate(rf)
+    side_audio = np.concatenate(side)
+    assert side_audio.size == rf_audio.size
+
+    def peak(audio: np.ndarray) -> float:
+        spectrum = np.abs(np.fft.rfft(audio * np.hanning(audio.size)))
+        return float(np.fft.rfftfreq(audio.size, 1 / rate)[np.argmax(spectrum)])
+
+    assert peak(rf_audio) == pytest.approx(1500.0, abs=10.0)
+    assert peak(side_audio) == pytest.approx(700.0, abs=10.0)
+
+
 def test_generated_cw_decodes() -> None:
     from lazy_cw.deepcw import Decoder
 
