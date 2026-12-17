@@ -7,6 +7,7 @@ import re
 import tkinter as tk
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime
 
 import customtkinter as ctk
 
@@ -178,6 +179,7 @@ class App:
         # for the dark textbox (both fade against a light-mode background).
         self.text.tag_config("cq", foreground="#c87800")
         self.text.tag_config("call", foreground="#7fd1ff")
+        self.text.tag_config("tx", foreground="#7ee787")
 
         send_frame = ctk.CTkFrame(self.root)
         send_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=4)
@@ -269,6 +271,10 @@ class App:
             self.sender.stop()
             self.info_var.set("not connected; cannot key the radio")
             return
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        frequency = (self.state.vfo + self.selected) if self.state.vfo else self.selected
+        self._append(f"\n[{stamp}  {frequency:,.0f} Hz] {text}", tag="tx")
+        self.state.force_heading = True
         self._sending = True
         self.send_button.configure(state="disabled")
         self.info_var.set(
@@ -301,12 +307,13 @@ class App:
 
     # -- display -----------------------------------------------------------
 
-    def _append(self, text: str, clear: bool = False) -> None:
+    def _append(self, text: str, clear: bool = False, tag: str | None = None) -> None:
         self.text.configure(state="normal")
         if clear:
             self.text.delete("1.0", "end")
         if text:
-            line = self.text.index("end-1c").split(".")[0]
+            start = self.text.index("end-1c")
+            line = start.split(".")[0]
             self.text.insert("end", text)
             # The decoder appends a few chars at a time, so match the whole
             # line, not this chunk, or "C" and "Q" arrive as separate words.
@@ -320,6 +327,8 @@ class App:
                     f"{line}.0+{match.start()}c",
                     f"{line}.0+{match.end()}c",
                 )
+            if tag:
+                self.text.tag_add(tag, start, "end-1c")
             self.text.see("end")
         self.text.configure(state="disabled")
 

@@ -219,10 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     client.start()
 
     try:
-        ctk.set_appearance_mode("System")
-        ctk.set_default_color_theme("blue")
         root = ctk.CTk()
-        default_font = ctk.CTkFont(family="Segoe UI", size=15, weight="normal") # Use "Helvetica" or "Arial" on Mac/Linux
     except Exception as exc:
         print(f"error: cannot open a window: {exc}", file=sys.stderr)
         client.stop()
