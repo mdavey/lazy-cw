@@ -45,6 +45,23 @@ def _make_palette(size: int = 64) -> list[str]:
 PALETTE = _make_palette()
 ROW_HEIGHT = 2
 
+FREQ_MAX = 999_999_999
+_FREQ_POWERS = (8, 7, 6, None, 5, 4, 3, None, 2, 1, 0)
+
+
+def _format_frequency(frequency: int) -> str:
+    digits = f"{frequency:09d}"
+    return f"{digits[:3]}.{digits[3:6]},{digits[6:]}"
+
+
+def _step_frequency(frequency: int, power: int, delta: int) -> int:
+    return min(FREQ_MAX, max(0, frequency + delta * 10**power))
+
+
+def _zero_frequency(frequency: int, power: int) -> int:
+    step = 10 ** (power + 1)
+    return frequency - frequency % step
+
 # Prefix is the "[timestamp  freq Hz] " heading; callsigns are a rough
 # space-delimited guess, since real ones need callsign-prefix context.
 _HIGHLIGHT = re.compile(
@@ -133,6 +150,129 @@ class DirectPanel(tk.Canvas):
             )
 
 
+class FrequencyControl(tk.Canvas):
+    """Nine-digit clickable VFO display, one digit per place value."""
+
+    BG = "#17181c"
+    HOVER = "#2a303b"
+    FG = "#e6e6e6"
+    SEP = "#8a8f98"
+
+    def __init__(self, master, on_change=None, **kwargs) -> None:
+        super().__init__(
+            master, bg=self.BG, highlightthickness=0, bd=0, **kwargs
+        )
+        self.on_change = on_change
+        self._font = tkfont.nametofont("TkFixedFont").copy()
+        self._font.configure(size=14)
+        self._frequency = 0
+        self._hover: int | None = None
+        self._char_w = max(1, self._font.measure("0"))
+        self._height = self._font.metrics("linespace") + 10
+        self._pad_x = 8
+        self.configure(
+            width=self._pad_x * 2 + self._char_w * len(_FREQ_POWERS),
+            height=self._height,
+        )
+        self._items: dict[int, int] = {}
+        for slot, power in enumerate(_FREQ_POWERS):
+            x = self._pad_x + (slot + 0.5) * self._char_w
+            cy = self._height / 2
+            if power is None:
+                self.create_text(
+                    x, cy, text="." if slot == 3 else ",", fill=self.SEP,
+                    font=self._font, anchor="center",
+                )
+            else:
+                self._items[slot] = self.create_text(
+                    x, cy, text="0", fill=self.FG,
+                    font=self._font, anchor="center",
+                )
+        self._draw_digits()
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda _event: self._set_hover(None))
+        self.bind("<Button-1>", self._on_left)
+        self.bind("<Button-3>", self._on_right)
+        self.bind("<Button-2>", self._on_middle)
+        self.bind("<Button-4>", lambda event: self._on_wheel(event.x, 1))
+        self.bind("<Button-5>", lambda event: self._on_wheel(event.x, -1))
+        self.bind("<MouseWheel>", self._on_mouse_wheel)
+
+    def set_frequency(self, frequency: int) -> None:
+        frequency = min(FREQ_MAX, max(0, int(frequency)))
+        if frequency != self._frequency:
+            self._frequency = frequency
+            self._draw_digits()
+
+    def _draw_digits(self) -> None:
+        formatted = _format_frequency(self._frequency)
+        for slot, item in self._items.items():
+            self.itemconfigure(item, text=formatted[slot])
+
+    def _slot_at(self, x: int) -> int | None:
+        slot = int((x - self._pad_x) // self._char_w)
+        if 0 <= slot < len(_FREQ_POWERS) and _FREQ_POWERS[slot] is not None:
+            return slot
+        return None
+
+    def _power_at(self, x: int) -> int | None:
+        slot = self._slot_at(x)
+        return None if slot is None else _FREQ_POWERS[slot]
+
+    def _set_hover(self, slot: int | None) -> None:
+        if slot == self._hover:
+            return
+        self._hover = slot
+        self.delete("hover")
+        if slot is None:
+            return
+        x0 = self._pad_x + slot * self._char_w
+        self.create_rectangle(
+            x0, 4, x0 + self._char_w, self._height - 4,
+            fill=self.HOVER, width=0, tags=("hover",),
+        )
+        self.tag_lower("hover")
+
+    def _on_motion(self, event) -> None:
+        self._set_hover(self._slot_at(event.x))
+
+    def _on_left(self, event) -> str:
+        self._change_at(event.x, 1)
+        return "break"
+
+    def _on_right(self, event) -> str:
+        self._change_at(event.x, -1)
+        return "break"
+
+    def _on_middle(self, event) -> str:
+        power = self._power_at(event.x)
+        if power is not None:
+            self._emit(_zero_frequency(self._frequency, power))
+        return "break"
+
+    def _on_wheel(self, x: int, delta: int) -> str:
+        self._change_at(x, delta)
+        return "break"
+
+    def _on_mouse_wheel(self, event) -> str:
+        if event.delta:
+            self._change_at(event.x, 1 if event.delta > 0 else -1)
+        return "break"
+
+    def _change_at(self, x: int, delta: int) -> None:
+        power = self._power_at(x)
+        if power is not None:
+            self._emit(_step_frequency(self._frequency, power, delta))
+
+    def _emit(self, frequency: int) -> None:
+        if frequency == self._frequency:
+            return
+        self._frequency = frequency
+        self._draw_digits()
+        if self.on_change is not None:
+            self.on_change(frequency)
+
+
 class App:
     def __init__(
         self,
@@ -189,32 +329,27 @@ class App:
 
         header = ctk.CTkFrame(self.root)
         header.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
-        header.grid_columnconfigure(5, weight=1)
+        header.grid_columnconfigure(4, weight=1)
 
         ctk.CTkLabel(header, text="VFO", font=("TkDefaultFont", 13, "bold")).grid(
             row=0, column=0, padx=(10, 4), pady=8
         )
-        self.vfo_var = tk.StringVar(value="")
-        self.vfo_entry = ctk.CTkEntry(
-            header, textvariable=self.vfo_var, width=120, placeholder_text="Hz"
+        self.freq_control = FrequencyControl(
+            header, on_change=self._on_frequency
         )
-        self.vfo_entry.grid(row=0, column=1, padx=4, pady=8)
-        self.vfo_entry.bind("<Return>", lambda _event: self._tune())
-        ctk.CTkButton(header, text="Tune", width=60, command=self._tune).grid(
-            row=0, column=2, padx=(4, 14), pady=8
-        )
+        self.freq_control.grid(row=0, column=1, padx=(4, 14), pady=8)
         self.signal_var = tk.StringVar(value="Signal —")
         ctk.CTkLabel(header, textvariable=self.signal_var).grid(
-            row=0, column=3, padx=8, pady=8
+            row=0, column=2, padx=8, pady=8
         )
         self.radio_var = tk.StringVar(value="")
         ctk.CTkLabel(
             header, textvariable=self.radio_var, text_color="#9aa0a8"
-        ).grid(row=0, column=4, padx=8, pady=8)
+        ).grid(row=0, column=3, padx=8, pady=8)
         self.info_var = tk.StringVar(value="ready")
         ctk.CTkLabel(
             header, textvariable=self.info_var, text_color="#9aa0a8"
-        ).grid(row=0, column=6, padx=(8, 10), pady=8, sticky="e")
+        ).grid(row=0, column=5, padx=(8, 10), pady=8, sticky="e")
 
         wf_frame = ctk.CTkFrame(self.root)
         wf_frame.grid(row=1, column=0, sticky="ew", padx=8, pady=4)
@@ -299,15 +434,9 @@ class App:
 
     # -- UI events ---------------------------------------------------------
 
-    def _tune(self) -> None:
-        text = self.vfo_var.get().replace(",", "").strip()
-        try:
-            frequency = int(float(text) * 1000) if "." in text else int(text)
-            if frequency <= 0:
-                raise ValueError
-        except ValueError:
-            self.info_var.set(f"bad frequency: {text!r}")
-            return
+    def _on_frequency(self, frequency: int) -> None:
+        self.state.vfo = frequency
+        self._refresh_signal()
         self.client.send(tci.build_vfo(0, 0, frequency))
         self.info_var.set(f"tuning to {frequency:,} Hz")
 
@@ -656,7 +785,7 @@ class App:
                 self._handle_direct_event(event[1], event[2])
             elif kind == "vfo":
                 self.state.vfo = event[1]
-                self.vfo_var.set(str(event[1]))
+                self.freq_control.set_frequency(event[1])
                 self._refresh_signal()
             elif kind == "radio":
                 self._refresh_radio()
