@@ -22,7 +22,6 @@ MORSE = {
 
 DIT_SECONDS_PER_WPM = 1.2
 EDGE_SECONDS = 0.005
-TAIL_SECONDS = 0.25
 AMPLITUDE = 0.7
 SIDETONE_HZ = 700.0
 HANG_SECONDS = 0.5
@@ -30,11 +29,6 @@ LETTER_GAP_UNITS = 3
 SPACE_GAP_UNITS = 4  # letter gap + space = 7 dit word gap
 
 DirectEvent = Callable[[str, int], None]
-
-
-def supported(text: str) -> str:
-    """Keep only characters the decoder's alphabet can send."""
-    return "".join(ch for ch in text.upper() if ch in MORSE or ch.isspace())
 
 
 def _events(text: str) -> list[tuple[bool, int]]:
@@ -96,88 +90,55 @@ def _render_direct(
     return np.concatenate((rf, gap)), np.concatenate((side, gap))
 
 
-def build_timeline(
-    text: str, wpm: float = 20.0, tone_hz: float = 700.0, rate: int = 48000
-) -> np.ndarray:
-    """Render the message as keyed audio, ending with a short silent tail."""
-    audio = _render_events(_events(text), wpm, tone_hz, rate)
-    tail = np.zeros(int(TAIL_SECONDS * rate), np.float32)
-    return np.concatenate((audio, tail))
-
-
 class CwSender:
-    """Message timelines plus a direct per-character queue for the TCI source."""
+    """Direct per-character queue for the TCI source."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.on_event: DirectEvent | None = None
-        self._audio = np.zeros(0, np.float32)
+        self._queue: deque[tuple[int, str, float, float, int]] = deque()
+        self._rf = np.zeros(0, np.float32)
         self._side = np.zeros(0, np.float32)
-        self._position = 0
-        self._side_position = 0
+        self._pos = 0
+        self._current: int | None = None
+        self._rate = 48000
+        self._hang_left = 0
+        self._active = False
+        self._staged_side: np.ndarray | None = None
 
-        self._direct = False
-        self._direct_queue: deque[tuple[int, str, float, float, int]] = deque()
-        self._direct_rf = np.zeros(0, np.float32)
-        self._direct_side = np.zeros(0, np.float32)
-        self._direct_pos = 0
-        self._direct_current: int | None = None
-        self._direct_rate = 48000
-        self._direct_hang_left = 0
-        self._direct_active = False
-        self._direct_staged_side: np.ndarray | None = None
-
-    def _clear_direct(self) -> None:
-        self._direct_queue.clear()
-        self._direct_rf = np.zeros(0, np.float32)
-        self._direct_side = np.zeros(0, np.float32)
-        self._direct_pos = 0
-        self._direct_current = None
-        self._direct_hang_left = 0
-        self._direct_active = False
-        self._direct_staged_side = None
-
-    def start(self, text: str, wpm: float, tone_hz: float, rate: int = 48000) -> int:
-        """Build the RF and local sidetone messages; return the frame count."""
-        audio = build_timeline(text, wpm, tone_hz, rate)
-        side = build_timeline(text, wpm, SIDETONE_HZ, rate)
-        with self._lock:
-            self._direct = False
-            self._clear_direct()
-            self._audio = audio
-            self._side = side
-            self._position = 0
-            self._side_position = 0
-        return audio.size
+    def _clear(self) -> None:
+        self._queue.clear()
+        self._rf = np.zeros(0, np.float32)
+        self._side = np.zeros(0, np.float32)
+        self._pos = 0
+        self._current = None
+        self._hang_left = 0
+        self._active = False
+        self._staged_side = None
 
     def enqueue(
         self, ident: int, char: str, wpm: float, tone_hz: float, rate: int
     ) -> bool:
-        """Queue one direct character; return True when TX needs starting."""
+        """Queue one character; return True when TX needs starting."""
         with self._lock:
-            was_active = self._direct and self._direct_active
-            if not self._direct:
-                self._clear_direct()
-            self._direct = True
-            self._audio = np.zeros(0, np.float32)
-            self._position = 0
-            self._direct_rate = rate
-            self._direct_queue.append((ident, char, wpm, tone_hz, rate))
-            self._direct_hang_left = 0
-            self._direct_active = True
+            was_active = self._active
+            self._rate = rate
+            self._queue.append((ident, char, wpm, tone_hz, rate))
+            self._hang_left = 0
+            self._active = True
             return not was_active
 
     def cancel_last_queued(self) -> int | None:
         with self._lock:
-            if not self._direct_queue:
+            if not self._queue:
                 return None
-            ident, *_ = self._direct_queue.pop()
+            ident, *_ = self._queue.pop()
             return ident
 
     @property
     def current_direct_id(self) -> int | None:
         with self._lock:
-            return self._direct_current
+            return self._current
 
     def _emit(self, events: list[tuple[str, int]]) -> None:
         listener = self.on_event
@@ -188,19 +149,7 @@ class CwSender:
     def next(self, length: int) -> np.ndarray | None:
         events: list[tuple[str, int]] = []
         with self._lock:
-            if self._direct:
-                result = self._next_direct(length, events)
-            else:
-                if self._position >= self._audio.size:
-                    result = None
-                else:
-                    chunk = self._audio[self._position:self._position + length]
-                    self._position += chunk.size
-                    if chunk.size < length:
-                        chunk = np.concatenate(
-                            (chunk, np.zeros(length - chunk.size, np.float32))
-                        )
-                    result = np.ascontiguousarray(chunk, dtype=np.float32)
+            result = self._next_direct(length, events)
         self._emit(events)
         return result
 
@@ -211,76 +160,54 @@ class CwSender:
         side = np.zeros(length, np.float32)
         filled = 0
         while filled < length:
-            if self._direct_pos >= self._direct_rf.size:
-                if self._direct_current is not None:
-                    events.append(("sent", self._direct_current))
-                    self._direct_current = None
-                    if not self._direct_queue:
-                        self._direct_hang_left = int(
-                            self._direct_rate * HANG_SECONDS
-                        )
-                if self._direct_queue:
-                    ident, char, wpm, tone_hz, rate = self._direct_queue.popleft()
-                    self._direct_current = ident
-                    self._direct_rf, self._direct_side = _render_direct(
+            if self._pos >= self._rf.size:
+                if self._current is not None:
+                    events.append(("sent", self._current))
+                    self._current = None
+                    if not self._queue:
+                        self._hang_left = int(self._rate * HANG_SECONDS)
+                if self._queue:
+                    ident, char, wpm, tone_hz, rate = self._queue.popleft()
+                    self._current = ident
+                    self._rf, self._side = _render_direct(
                         char, wpm, tone_hz, rate
                     )
-                    self._direct_pos = 0
-                    self._direct_hang_left = 0
+                    self._pos = 0
+                    self._hang_left = 0
                     events.append(("sending", ident))
                     continue
-                if self._direct_hang_left > 0:
-                    take = min(length - filled, self._direct_hang_left)
-                    self._direct_hang_left -= take
+                if self._hang_left > 0:
+                    take = min(length - filled, self._hang_left)
+                    self._hang_left -= take
                     filled += take
-                    if self._direct_hang_left == 0:
+                    if self._hang_left == 0:
                         break
                     continue
-                if self._direct_active:
-                    self._direct_active = False
+                if self._active:
+                    self._active = False
                     events.append(("idle", 0))
                 if filled == 0:
-                    self._direct_staged_side = None
+                    self._staged_side = None
                     return None
                 break
-            take = min(length - filled, self._direct_rf.size - self._direct_pos)
-            out[filled:filled + take] = self._direct_rf[
-                self._direct_pos:self._direct_pos + take
-            ]
-            side[filled:filled + take] = self._direct_side[
-                self._direct_pos:self._direct_pos + take
-            ]
-            self._direct_pos += take
+            take = min(length - filled, self._rf.size - self._pos)
+            out[filled:filled + take] = self._rf[self._pos:self._pos + take]
+            side[filled:filled + take] = self._side[self._pos:self._pos + take]
+            self._pos += take
             filled += take
-        self._direct_staged_side = side
+        self._staged_side = side
         return out
 
     def next_side(self, length: int) -> np.ndarray | None:
         with self._lock:
-            if self._direct:
-                side, self._direct_staged_side = self._direct_staged_side, None
-                return side
-            if self._side_position >= self._side.size:
-                return None
-            chunk = self._side[self._side_position:self._side_position + length]
-            self._side_position += chunk.size
-            if chunk.size < length:
-                chunk = np.concatenate(
-                    (chunk, np.zeros(length - chunk.size, np.float32))
-                )
-            return np.ascontiguousarray(chunk, dtype=np.float32)
+            side, self._staged_side = self._staged_side, None
+            return side
 
     def stop(self) -> None:
         with self._lock:
-            self._audio = np.zeros(0, np.float32)
-            self._side = np.zeros(0, np.float32)
-            self._position = 0
-            self._side_position = 0
-            self._clear_direct()
+            self._clear()
 
     @property
     def sending(self) -> bool:
         with self._lock:
-            if self._direct:
-                return self._direct_active
-            return self._position < self._audio.size
+            return self._active

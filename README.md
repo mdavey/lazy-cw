@@ -78,19 +78,22 @@ On connect the app sends the TCI audio configuration (48 kHz, float32, mono,
   offset by 1 Hz.
 - **Decoded** — Clear wipes the text. A new heading (timestamp + RF frequency)
   starts when text resumes after 5 seconds, or after you retune or press Clear.
-- **Send** — type a message, pick WPM, press Send. Stop unkeys immediately.
-  Supported characters are A–Z, 0–9, `, . / ?` and spaces.
-- **Direct** — tick Direct to swap the send textbox for a live input panel.
-  Click the panel and type; each character is keyed immediately and queued
-  characters wait their turn. Backspace removes the newest queued character,
-  Escape stops transmission and drops the queue. A short hang keeps TX keyed
-  between slow keystrokes, and sent characters are logged above with the usual
-  timestamp heading.
+- **Send** — click the input panel and type; each character is keyed immediately
+  and queued characters wait their turn. Backspace removes the newest queued
+  character, Escape stops transmission and drops the queue. A short hang keeps
+  TX keyed between slow keystrokes, and sent characters are logged above with
+  the usual timestamp heading. Supported characters are A–Z, 0–9, `, . / ?`
+  and spaces.
 - **Monitor** — plays the filtered audio that the decoder hears, and mixes in a
   700 Hz sidetone while sending. Default off.
+- **Keyboard shortcuts** — shown in the footer:
+  Enter focuses the input, Esc stops and unfocuses it, Left/Right moves the
+  audio offset (Shift+Left/Right moves by 10 Hz), Up/Down tunes the VFO by 1 kHz,
+  Ctrl+-/Ctrl+= adjusts WPM, Ctrl+M toggles Monitor, and Ctrl+L clears the
+  decoded text.
 
-PTT is only ever keyed by pressing Send; the transmitter is unkeyed on Stop,
-window close and TCI disconnect.
+PTT is only ever keyed by typing a character; the transmitter is unkeyed on
+Escape, window close and TCI disconnect.
 
 ## How it works
 
@@ -110,9 +113,9 @@ and the mixer image stay out of the model's spectrogram.
 The C decoder runs in a DSP thread; the TCI client, DSP and Tk UI communicate
 through queues, and the decoder is reset on every retune.
 
-Sending builds the whole message as a float32 timeline and answers each TCI
+Sending renders each queued character on demand and answers each TCI
 `TX_CHRONO` with exactly the requested number of samples. The keyed tone uses
-the selected audio offset, with 5 ms raised-cosine edges and a 250 ms tail.
+the selected audio offset, with 5 ms raised-cosine edges.
 
 ## Development
 

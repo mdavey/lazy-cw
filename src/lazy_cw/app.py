@@ -47,6 +47,20 @@ ROW_HEIGHT = 2
 
 FREQ_MAX = 999_999_999
 _FREQ_POWERS = (8, 7, 6, None, 5, 4, 3, None, 2, 1, 0)
+WPM_VALUES = ("10", "15", "20", "25", "30", "35", "40")
+
+
+def _step_wpm(value: str, delta: int) -> str:
+    try:
+        current = float(value)
+    except ValueError:
+        current = 20.0
+    steps = [float(step) for step in WPM_VALUES]
+    if delta > 0:
+        higher = [step for step in steps if step > current]
+        return f"{(higher[0] if higher else steps[-1]):g}"
+    lower = [step for step in steps if step < current]
+    return f"{(lower[-1] if lower else steps[0]):g}"
 
 
 def _format_frequency(frequency: int) -> str:
@@ -103,7 +117,7 @@ class DirectPanel(tk.Canvas):
     def __init__(self, master, **kwargs) -> None:
         super().__init__(
             master,
-            height=68,
+            height=64,  # + 2px focus border = 68, matching the textbox
             bg=self.BG,
             takefocus=1,
             highlightthickness=2,
@@ -209,6 +223,9 @@ class FrequencyControl(tk.Canvas):
         for slot, item in self._items.items():
             self.itemconfigure(item, text=formatted[slot])
 
+    def step(self, delta: int) -> None:
+        self._emit(_step_frequency(self._frequency, 3, delta))
+
     def _slot_at(self, x: int) -> int | None:
         slot = int((x - self._pad_x) // self._char_w)
         if 0 <= slot < len(_FREQ_POWERS) and _FREQ_POWERS[slot] is not None:
@@ -312,7 +329,22 @@ class App:
 
         self._build(wpm)
         root.protocol("WM_DELETE_WINDOW", self._close)
+        root.bind("<Return>", self._focus_input)
+        root.bind("<KP_Enter>", self._focus_input)
         root.bind("<Escape>", self._escape)
+        root.bind("<Left>", self._audio_down)
+        root.bind("<Right>", self._audio_up)
+        root.bind("<Shift-Left>", self._audio_down_10)
+        root.bind("<Shift-Right>", self._audio_up_10)
+        root.bind("<Up>", self._vfo_up)
+        root.bind("<Down>", self._vfo_down)
+        root.bind("<Control-minus>", self._wpm_down)
+        root.bind("<Control-equal>", self._wpm_up)
+        root.bind("<Control-plus>", self._wpm_up)
+        root.bind("<Control-m>", self._toggle_monitor_key)
+        root.bind("<Control-M>", self._toggle_monitor_key)
+        root.bind("<Control-l>", self._clear_key)
+        root.bind("<Control-L>", self._clear_key)
         self._refresh_signal()
         self._poll()
 
@@ -377,11 +409,19 @@ class App:
         ctk.CTkButton(
             text_header, text="Clear", width=70, command=self._clear_text
         ).pack(side="right")
+        self.wpm_var = tk.StringVar(value=f"{wpm:g}")
+        ctk.CTkOptionMenu(
+            text_header,
+            values=list(WPM_VALUES),
+            variable=self.wpm_var,
+            width=70,
+        ).pack(side="right", padx=(8, 12))
+        ctk.CTkLabel(text_header, text="WPM").pack(side="right")
         self.monitor_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             text_header, text="Monitor", variable=self.monitor_var,
             command=self._toggle_monitor,
-        ).pack(side="right", padx=(0, 8))
+        ).pack(side="right", padx=(0, 12))
         self.text = ctk.CTkTextbox(text_frame, wrap="word", font=("TkFixedFont", 13))
         self.text.grid(row=1, column=0, sticky="nsew", padx=6, pady=6)
         self.text.configure(state="disabled")
@@ -395,42 +435,24 @@ class App:
         send_frame = ctk.CTkFrame(self.root)
         send_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=4)
         send_frame.grid_columnconfigure(0, weight=1)
-        send_frame.grid_columnconfigure(1, minsize=190)
-        self.send_text = ctk.CTkTextbox(send_frame, height=68, wrap="word")
-        self.send_text.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
         self.direct_panel = DirectPanel(send_frame)
         self.direct_panel.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
-        self.direct_panel.grid_remove()
         self.direct_panel.show(self._direct_entries)
         self.direct_panel.bind("<KeyPress>", self._direct_key)
 
-        controls = ctk.CTkFrame(send_frame, fg_color="transparent")
-        controls.grid(row=0, column=1, sticky="ns", padx=(0, 10), pady=6)
-        controls.grid_columnconfigure(0, weight=1)
-        controls.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(controls, text="WPM").grid(
-            row=0, column=0, sticky="e", padx=(0, 4)
-        )
-        self.wpm_var = tk.StringVar(value=f"{wpm:g}")
-        ctk.CTkOptionMenu(
-            controls,
-            values=["10", "15", "20", "25", "30", "35", "40"],
-            variable=self.wpm_var,
-            width=70,
-        ).grid(row=0, column=1, sticky="w")
-        self.direct_var = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
-            controls, text="Direct", variable=self.direct_var,
-            command=self._toggle_direct,
-        ).grid(row=1, column=0, columnspan=2, sticky="e", pady=(4, 0))
-        buttons = ctk.CTkFrame(controls, fg_color="transparent")
-        buttons.grid(row=2, column=0, columnspan=2, sticky="e", pady=(4, 0))
-        self.send_button = ctk.CTkButton(buttons, text="Send", width=70, command=self._send)
-        self.send_button.pack(side="left", padx=(0, 4))
-        self.stop_button = ctk.CTkButton(
-            buttons, text="Stop", width=70, command=self._stop_send
-        )
-        self.stop_button.pack(side="left")
+        help_bar = ctk.CTkFrame(self.root, fg_color="transparent")
+        help_bar.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 6))
+        ctk.CTkLabel(
+            help_bar,
+            text=(
+                "[Enter] Focus Input  [Esc] Stop  [←] Audio Down  "
+                "[→] Audio Up  [↑/↓] VFO  [Ctrl+-/+] WPM  "
+                "[Ctrl+M] Monitor  [Ctrl+L] Clear"
+            ),
+            text_color="#8a8f98",
+            font=("TkDefaultFont", 10),
+            anchor="w",
+        ).pack(side="left", padx=(6, 0))
 
     # -- UI events ---------------------------------------------------------
 
@@ -455,6 +477,41 @@ class App:
         self._select(self.selected + step)
         return "break"
 
+    def _audio_down(self, _event=None) -> str:
+        return self._wheel(-1.0)
+
+    def _audio_up(self, _event=None) -> str:
+        return self._wheel(1.0)
+
+    def _audio_down_10(self, _event=None) -> str:
+        return self._wheel(-10.0)
+
+    def _audio_up_10(self, _event=None) -> str:
+        return self._wheel(10.0)
+
+    def _vfo_up(self, _event=None) -> str:
+        self.freq_control.step(1)
+        return "break"
+
+    def _vfo_down(self, _event=None) -> str:
+        self.freq_control.step(-1)
+        return "break"
+
+    def _focus_input(self, _event=None) -> str:
+        self.direct_panel.focus_set()
+        return "break"
+
+    def _step_wpm(self, delta: int) -> str:
+        self.wpm_var.set(_step_wpm(self.wpm_var.get(), delta))
+        self.info_var.set(f"WPM {self.wpm_var.get()}")
+        return "break"
+
+    def _wpm_down(self, _event=None) -> str:
+        return self._step_wpm(-1)
+
+    def _wpm_up(self, _event=None) -> str:
+        return self._step_wpm(1)
+
     def _select(self, frequency: float) -> None:
         self.selected = float(
             min(
@@ -473,32 +530,6 @@ class App:
         except ValueError:
             return 20.0
 
-    def _send(self) -> None:
-        if self.sender.sending:
-            self.info_var.set("already sending; press Stop first")
-            return
-        text = self.send_text.get("1.0", "end").strip()
-        if not text:
-            return
-        wpm = self._current_wpm()
-        frames = self.sender.start(text, wpm, self.selected, self.client.config.sample_rate)
-        if frames == 0:
-            self.info_var.set("nothing sendable in that text")
-            return
-        if not self.client.start_tx(self._next_tx):
-            self.sender.stop()
-            self.info_var.set("not connected; cannot key the radio")
-            return
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        frequency = (self.state.vfo + self.selected) if self.state.vfo else self.selected
-        self._append(f"\n[{stamp}  {frequency:,.0f} Hz] {text}", tag="tx")
-        self.state.force_heading = True
-        self._sending = True
-        self.send_button.configure(state="disabled")
-        self.info_var.set(
-            f"sending {len(text)} chars at {wpm:g} WPM on {self.selected:.0f} Hz"
-        )
-
     def _next_tx(self, length: int):
         samples = self.sender.next(length)
         side = self.sender.next_side(length)
@@ -516,58 +547,28 @@ class App:
 
     def _stop_send(self) -> None:
         current = self._stop_tx()
-        if self.direct_var.get():
-            self._abort_direct_ui(current)
-            self.info_var.set("transmission stopped")
-        else:
-            self.send_button.configure(state="normal")
-            self.info_var.set("send stopped")
+        self._abort_direct_ui(current)
+        self.info_var.set("transmission stopped")
 
     def _escape(self, _event=None) -> str:
-        if self.direct_var.get():
-            if self._sending or any(
-                entry.state == "queued" for entry in self._direct_entries
-            ):
-                self._stop_send()
-        elif self._sending:
-            self._stop_send()
+        self._stop_send()
+        self.root.focus_set()
         return "break"
 
     # -- direct input ------------------------------------------------------
 
-    def _toggle_direct(self) -> None:
-        current = self._stop_tx()
-        self._abort_direct_ui(current)
-        self._direct_entries.clear()
-        self._direct_burst_open = False
-        self.direct_panel.redraw()
-        if self.direct_var.get():
-            self.send_text.grid_remove()
-            self.direct_panel.grid()
-            self.send_button.pack_forget()
-            self.root.after_idle(self.direct_panel.focus_set)
-            self.info_var.set("direct input ready")
-        else:
-            self.direct_panel.grid_remove()
-            self.send_text.grid()
-            self.send_button.pack(
-                side="left", padx=(0, 4), before=self.stop_button
-            )
-            self.send_button.configure(state="normal")
-            self.info_var.set("pretype mode")
-
-    def _direct_key(self, event) -> str:
-        if not self.direct_var.get():
-            return "break"
+    def _direct_key(self, event) -> str | None:
+        if event.state & 0x4:  # Control: leave global shortcuts alone.
+            return None
         if event.keysym == "BackSpace":
             self._direct_backspace()
-        elif event.keysym == "Escape":
-            self._escape()
-        elif len(event.char) == 1:
+            return "break"
+        if len(event.char) == 1:
             char = event.char.upper()
             if char in MORSE or char == " ":
                 self._direct_type(char)
-        return "break"
+                return "break"
+        return None
 
     def _direct_type(self, char: str) -> None:
         ident = self._next_direct_id
@@ -639,6 +640,15 @@ class App:
         ]
         self._direct_burst_open = False
         self.direct_panel.redraw()
+
+    def _toggle_monitor_key(self, _event=None) -> str:
+        self.monitor_var.set(not self.monitor_var.get())
+        self._toggle_monitor()
+        return "break"
+
+    def _clear_key(self, _event=None) -> str:
+        self._clear_text()
+        return "break"
 
     def _toggle_monitor(self) -> None:
         if self.monitor_var.get():
@@ -775,10 +785,7 @@ class App:
                 self.info_var.set(event[1])
                 if "disconnected" in event[1] and self._sending:
                     current = self._stop_tx()
-                    if self.direct_var.get():
-                        self._abort_direct_ui(current)
-                    else:
-                        self.send_button.configure(state="normal")
+                    self._abort_direct_ui(current)
                     self._sending = False
                     self.info_var.set("send aborted: TCI disconnected")
             elif kind == "direct":
@@ -792,12 +799,8 @@ class App:
 
         if self._sending and not self.sender.sending:
             self._sending = False
-            if self.direct_var.get():
-                self._direct_burst_open = False
-                self.info_var.set("direct idle")
-            else:
-                self.send_button.configure(state="normal")
-                self.info_var.set("message sent")
+            self._direct_burst_open = False
+            self.info_var.set("direct idle")
 
         if self._polling:
             self.root.after(50, self._poll)

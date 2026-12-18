@@ -1,6 +1,7 @@
 from lazy_cw.app import (
     _format_frequency,
     _step_frequency,
+    _step_wpm,
     _zero_frequency,
     _HIGHLIGHT,
 )
@@ -43,3 +44,12 @@ def test_frequency_middle_click_zeroes_suffix() -> None:
     assert _zero_frequency(7_123_456, 0) == 7_123_450
     assert _zero_frequency(7_123_456, 3) == 7_120_000
     assert _zero_frequency(7_123_456, 8) == 0
+
+
+def test_wpm_step_uses_menu_values_and_clamps() -> None:
+    assert _step_wpm("20", 1) == "25"
+    assert _step_wpm("20", -1) == "15"
+    assert _step_wpm("40", 1) == "40"
+    assert _step_wpm("10", -1) == "10"
+    assert _step_wpm("18", 1) == "20"
+    assert _step_wpm("18", -1) == "15"
