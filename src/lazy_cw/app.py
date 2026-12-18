@@ -9,11 +9,13 @@ import tkinter.font as tkfont
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import customtkinter as ctk
 
 from . import tci
 from .audio import Monitor
+from .config import DEFAULT_WPM, WPM_VALUES, Settings, save as save_settings
 from .cw import MORSE, CwSender
 from .dsp import MODEL_PROFILES, WATERFALL_BINS, WATERFALL_FMAX
 from .tci_client import TciClient
@@ -47,14 +49,13 @@ ROW_HEIGHT = 2
 
 FREQ_MAX = 999_999_999
 _FREQ_POWERS = (8, 7, 6, None, 5, 4, 3, None, 2, 1, 0)
-WPM_VALUES = ("10", "15", "20", "25", "30", "35", "40")
 
 
 def _step_wpm(value: str, delta: int) -> str:
     try:
         current = float(value)
     except ValueError:
-        current = 20.0
+        current = float(DEFAULT_WPM)
     steps = [float(step) for step in WPM_VALUES]
     if delta > 0:
         higher = [step for step in steps if step > current]
@@ -301,7 +302,9 @@ class App:
         ui_queue: queue.Queue,
         control_queue: queue.Queue,
         model: str = "narrow",
-        wpm: float = 20.0,
+        wpm: int | None = None,
+        settings: Settings | None = None,
+        config_path: Path | None = None,
     ) -> None:
         self.root = root
         self.client = client
@@ -310,6 +313,8 @@ class App:
         self.state = state
         self.ui_queue = ui_queue
         self.control_queue = control_queue
+        self.settings = settings or Settings()
+        self.config_path = config_path
 
         self.model_width = MODEL_PROFILES[model][1]
         self.filter_width = MODEL_PROFILES[model][2]
@@ -327,7 +332,7 @@ class App:
         self._next_direct_id = 0
         self._direct_burst_open = False
 
-        self._build(wpm)
+        self._build(self.settings.wpm if wpm is None else wpm)
         root.protocol("WM_DELETE_WINDOW", self._close)
         root.bind("<Return>", self._focus_input)
         root.bind("<KP_Enter>", self._focus_input)
@@ -345,12 +350,14 @@ class App:
         root.bind("<Control-M>", self._toggle_monitor_key)
         root.bind("<Control-l>", self._clear_key)
         root.bind("<Control-L>", self._clear_key)
+        if self.monitor_var.get():
+            self._toggle_monitor(save=False)
         self._refresh_signal()
         self._poll()
 
     # -- construction ------------------------------------------------------
 
-    def _build(self, wpm: float) -> None:
+    def _build(self, wpm: int) -> None:
         # ctk.DrawEngine.preferred_drawing_method = "circle_shapes"
         self.root.title("Lazy CW")
         self.root.geometry("1100x840")
@@ -409,15 +416,16 @@ class App:
         ctk.CTkButton(
             text_header, text="Clear", width=70, command=self._clear_text
         ).pack(side="right")
-        self.wpm_var = tk.StringVar(value=f"{wpm:g}")
+        self.wpm_var = tk.StringVar(value=str(wpm))
         ctk.CTkOptionMenu(
             text_header,
-            values=list(WPM_VALUES),
+            values=[str(value) for value in WPM_VALUES],
             variable=self.wpm_var,
+            command=self._wpm_selected,
             width=70,
         ).pack(side="right", padx=(8, 12))
         ctk.CTkLabel(text_header, text="WPM").pack(side="right")
-        self.monitor_var = tk.BooleanVar(value=False)
+        self.monitor_var = tk.BooleanVar(value=self.settings.monitor)
         ctk.CTkCheckBox(
             text_header, text="Monitor", variable=self.monitor_var,
             command=self._toggle_monitor,
@@ -501,9 +509,20 @@ class App:
         self.direct_panel.focus_set()
         return "break"
 
+    def _wpm_selected(self, value: str) -> None:
+        try:
+            wpm = int(value)
+        except ValueError:
+            return
+        self.settings.wpm = wpm
+        self._save_settings()
+
     def _step_wpm(self, delta: int) -> str:
-        self.wpm_var.set(_step_wpm(self.wpm_var.get(), delta))
-        self.info_var.set(f"WPM {self.wpm_var.get()}")
+        value = _step_wpm(self.wpm_var.get(), delta)
+        self.wpm_var.set(value)
+        self.info_var.set(f"WPM {value}")
+        self.settings.wpm = int(value)
+        self._save_settings()
         return "break"
 
     def _wpm_down(self, _event=None) -> str:
@@ -528,7 +547,7 @@ class App:
         try:
             return float(self.wpm_var.get())
         except ValueError:
-            return 20.0
+            return float(DEFAULT_WPM)
 
     def _next_tx(self, length: int):
         samples = self.sender.next(length)
@@ -650,7 +669,7 @@ class App:
         self._clear_text()
         return "break"
 
-    def _toggle_monitor(self) -> None:
+    def _toggle_monitor(self, save: bool = True) -> None:
         if self.monitor_var.get():
             try:
                 self.monitor.open()
@@ -658,9 +677,21 @@ class App:
             except Exception as exc:
                 self.monitor_var.set(False)
                 self.info_var.set(f"monitor: {exc}")
+                return
         else:
             self.monitor.close()
             self.info_var.set("monitor off")
+        if save:
+            self.settings.monitor = bool(self.monitor_var.get())
+            self._save_settings()
+
+    def _save_settings(self) -> None:
+        if self.config_path is None:
+            return
+        try:
+            save_settings(self.config_path, self.settings)
+        except OSError as exc:
+            self.info_var.set(f"config: {exc}")
 
     def _clear_text(self) -> None:
         self._append("", clear=True)
@@ -810,6 +841,7 @@ class App:
             return
         self._closing = True
         self._polling = False
+        self._save_settings()
         self.info_var.set("shutting down…")
         try:
             self.root.update_idletasks()

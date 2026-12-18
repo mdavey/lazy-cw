@@ -47,9 +47,10 @@ def test_frequency_middle_click_zeroes_suffix() -> None:
 
 
 def test_wpm_step_uses_menu_values_and_clamps() -> None:
-    assert _step_wpm("20", 1) == "25"
-    assert _step_wpm("20", -1) == "15"
-    assert _step_wpm("40", 1) == "40"
-    assert _step_wpm("10", -1) == "10"
+    assert _step_wpm("20", 1) == "23"
+    assert _step_wpm("20", -1) == "18"
+    assert _step_wpm("50", 1) == "50"
+    assert _step_wpm("5", -1) == "5"
     assert _step_wpm("18", 1) == "20"
     assert _step_wpm("18", -1) == "15"
+    assert _step_wpm("bogus", 1) == "20"

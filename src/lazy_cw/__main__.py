@@ -15,6 +15,15 @@ import numpy as np
 
 from .app import App, RadioState
 from .audio import Monitor, read_wav_mono
+from .config import (
+    DEFAULT_WPM,
+    WPM_VALUES,
+    ConfigError,
+    Settings,
+    default_path,
+    ensure_config,
+    load,
+)
 from .cw import CwSender
 from .deepcw import Decoder
 from .dsp import Selector, WaterfallAnalyzer
@@ -29,8 +38,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="lazy-cw",
         description="Decode and send CW through an ExpertSDR3 TCI connection.",
     )
-    parser.add_argument("--host", default="127.0.0.1", help="TCI server host")
-    parser.add_argument("--port", type=int, default=50001, help="TCI server port")
+    parser.add_argument("--config", type=Path, help="config file (default ~/.config/lazy-cw/config.toml)")
+    parser.add_argument("--host", help="TCI server host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="TCI server port (default 50001)")
     parser.add_argument(
         "--model", choices=("narrow", "full"), default="narrow",
         help="DeepCW model (default narrow, a 25 Hz window; full covers 400-1200 Hz)",
@@ -39,7 +49,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-setup-radio", action="store_true",
         help="do not set DIGU mode and a 3 kHz RX filter on connect",
     )
-    parser.add_argument("--wpm", type=float, default=20.0, help="default sending speed")
+    parser.add_argument(
+        "--wpm", type=int, choices=WPM_VALUES,
+        help=f"default sending speed (default {DEFAULT_WPM})",
+    )
     parser.add_argument(
         "--wav", type=Path, help="decode a WAV file to stdout and exit (diagnostic)",
     )
@@ -147,8 +160,28 @@ def main(argv: list[str] | None = None) -> int:
             decoder.close()
         return 0
 
+    config_path = args.config.expanduser() if args.config else default_path()
+    if args.config is not None and not config_path.exists():
+        print(f"error: config file not found: {config_path}", file=sys.stderr)
+        return 1
+    try:
+        if args.config is not None:
+            settings = load(config_path)
+        else:
+            try:
+                settings = ensure_config(config_path)
+            except OSError as exc:
+                print(
+                    f"warning: cannot create {config_path}: {exc}", file=sys.stderr
+                )
+                settings = Settings()
+    except ConfigError as exc:
+        print(f"error: {config_path}: {exc}", file=sys.stderr)
+        return 1
     config = TciConfig(
-        host=args.host, port=args.port, setup_radio=not args.no_setup_radio
+        host=args.host or settings.tci_host,
+        port=args.port or settings.tci_port,
+        setup_radio=not args.no_setup_radio,
     )
     state = RadioState()
     selector = Selector(args.model, config.sample_rate)
@@ -231,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     App(
         root, client, sender, monitor, state, ui_queue, control_queue,
         model=args.model, wpm=args.wpm,
+        settings=settings, config_path=config_path,
     )
     try:
         root.mainloop()
